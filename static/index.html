@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RealSense IMU Demo</title>
+  <script src="/js/three.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f0f14;
+      --panel: #1a1a24;
+      --accent: #00d4aa;
+      --muted: #6b7280;
+      --text: #e4e4e7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: 'JetBrains Mono', 'SF Mono', 'Consolas', monospace;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 320px;
+      grid-template-rows: auto 1fr;
+      height: 100vh;
+    }
+    header {
+      grid-column: 1 / -1;
+      padding: 0.75rem 1.5rem;
+      background: var(--panel);
+      border-bottom: 1px solid rgba(0,212,170,0.2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      transition: background 0.2s;
+    }
+    .status-dot.live { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    .status-dot.error { background: #ef4444; }
+    .view3d {
+      position: relative;
+      background: linear-gradient(180deg, #0f0f14 0%, #16161e 100%);
+    }
+    #canvas-container {
+      width: 100%;
+      height: 100%;
+    }
+    .sidebar {
+      padding: 1rem;
+      background: var(--panel);
+      border-left: 1px solid rgba(0,212,170,0.15);
+      overflow-y: auto;
+    }
+    .panel {
+      background: rgba(0,0,0,0.3);
+      border-radius: 8px;
+      padding: 1rem;
+      margin-bottom: 1rem;
+      border: 1px solid rgba(255,255,255,0.06);
+    }
+    .panel h3 {
+      margin: 0 0 0.75rem 0;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+    }
+    .reading {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.35rem 0;
+      font-size: 0.85rem;
+      border-bottom: 1px solid rgba(255,255,255,0.05);
+    }
+    .reading:last-child { border-bottom: none; }
+    .label { color: var(--muted); }
+    .value {
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .value.accel-x { color: #f87171; }
+    .value.accel-y { color: #4ade80; }
+    .value.accel-z { color: #60a5fa; }
+    .value.gyro-x { color: #fbbf24; }
+    .value.gyro-y { color: #a78bfa; }
+    .value.gyro-z { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <header>
+      <h1>RealSense IMU</h1>
+      <div class="status">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Connecting…</span>
+      </div>
+    </header>
+    <main class="view3d">
+      <div id="canvas-container"></div>
+    </main>
+    <aside class="sidebar">
+      <div class="panel">
+        <h3>Orientation (deg)</h3>
+        <div class="reading"><span class="label">Roll</span><span class="value" id="roll">—</span></div>
+        <div class="reading"><span class="label">Pitch</span><span class="value" id="pitch">—</span></div>
+        <div class="reading"><span class="label">Yaw</span><span class="value" id="yaw">—</span></div>
+      </div>
+      <div class="panel">
+        <h3>Accelerometer (m/s²)</h3>
+        <div class="reading"><span class="label">X</span><span class="value accel-x" id="ax">—</span></div>
+        <div class="reading"><span class="label">Y</span><span class="value accel-y" id="ay">—</span></div>
+        <div class="reading"><span class="label">Z</span><span class="value accel-z" id="az">—</span></div>
+      </div>
+      <div class="panel">
+        <h3>Gyroscope (rad/s)</h3>
+        <div class="reading"><span class="label">X</span><span class="value gyro-x" id="gx">—</span></div>
+        <div class="reading"><span class="label">Y</span><span class="value gyro-y" id="gy">—</span></div>
+        <div class="reading"><span class="label">Z</span><span class="value gyro-z" id="gz">—</span></div>
+      </div>
+      <div class="panel" style="margin-top:1rem;">
+        <h3>Diagnostics</h3>
+        <div class="reading"><span class="label">Messages</span><span class="value" id="msg-count">0</span></div>
+        <div class="reading"><span class="label">IMU stream</span><span class="value" id="imu-status">—</span></div>
+        <div class="reading"><span class="label">Backend error</span><span class="value" id="backend-error" style="font-size:0.75rem;word-break:break-all;">—</span></div>
+      </div>
+    </aside>
+  </div>
+  <script>
+    (function () {
+      const WS_URL = 'ws://127.0.0.1:8765';
+      let scene, camera, renderer, cube;
+      let roll = 0, pitch = 0, yaw = 0;
+      let messageCount = 0;
+
+      function initThree() {
+        const container = document.getElementById('canvas-container');
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 100);
+        camera.position.set(0, 0, 3.5);
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setClearColor(0x0f0f14, 1);
+        container.appendChild(renderer.domElement);
+
+        const geo = new THREE.BoxGeometry(1.2, 0.6, 0.3);
+        const mat = new THREE.MeshPhongMaterial({
+          color: 0x00d4aa,
+          shininess: 40,
+          emissive: 0x002218,
+        });
+        cube = new THREE.Mesh(geo, mat);
+        cube.rotation.order = 'XYZ';
+        scene.add(cube);
+
+        const light = new THREE.DirectionalLight(0xffffff, 0.9);
+        light.position.set(2, 2, 2);
+        scene.add(light);
+        scene.add(new THREE.AmbientLight(0x404060));
+
+        window.addEventListener('resize', () => {
+          const w = container.clientWidth, h = container.clientHeight;
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+          renderer.setSize(w, h);
+        });
+
+        function animate() {
+          requestAnimationFrame(animate);
+          cube.rotation.x = roll * Math.PI / 180;
+          cube.rotation.y = yaw * Math.PI / 180;
+          cube.rotation.z = pitch * Math.PI / 180;
+          renderer.render(scene, camera);
+        }
+        animate();
+      }
+
+      function fmt(v, d) {
+        if (v == null || Number.isNaN(v)) return '—';
+        return Number(v).toFixed(d ?? 2);
+      }
+
+      function updateUI(data) {
+        const o = data.orientation || {};
+        roll = o.roll ?? roll;
+        pitch = o.pitch ?? pitch;
+        yaw = o.yaw ?? yaw;
+        document.getElementById('roll').textContent = fmt(o.roll, 1);
+        document.getElementById('pitch').textContent = fmt(o.pitch, 1);
+        document.getElementById('yaw').textContent = fmt(o.yaw, 1);
+
+        const a = data.accel || [];
+        document.getElementById('ax').textContent = fmt(a[0], 2);
+        document.getElementById('ay').textContent = fmt(a[1], 2);
+        document.getElementById('az').textContent = fmt(a[2], 2);
+
+        const g = data.gyro || [];
+        document.getElementById('gx').textContent = fmt(g[0], 3);
+        document.getElementById('gy').textContent = fmt(g[1], 3);
+        document.getElementById('gz').textContent = fmt(g[2], 3);
+      }
+
+      function setStatus(kind, text) {
+        const dot = document.getElementById('status-dot');
+        const el = document.getElementById('status-text');
+        dot.className = 'status-dot ' + (kind === 'live' ? 'live' : kind === 'error' ? 'error' : '');
+        el.textContent = text;
+      }
+
+      function connect() {
+        const ws = new WebSocket(WS_URL);
+        ws.onopen = () => setStatus('live', 'Live');
+        ws.onclose = () => {
+          setStatus('', 'Disconnected');
+          setTimeout(connect, 2000);
+        };
+        ws.onerror = () => setStatus('error', 'Connection error');
+        ws.onmessage = (ev) => {
+          messageCount++;
+          const el = document.getElementById('msg-count');
+          if (el) el.textContent = messageCount + '';
+          const statusEl = document.getElementById('imu-status');
+          try {
+            const data = JSON.parse(ev.data);
+            if (statusEl) statusEl.textContent = data.running ? 'active' : 'no data';
+            const errEl = document.getElementById('backend-error');
+            if (errEl) errEl.textContent = data.error || '—';
+            if (data.error) setStatus('error', data.error);
+            else {
+              if (!data.running) setStatus('live', 'Live (no camera data)');
+              else setStatus('live', 'Live');
+              updateUI(data);
+            }
+          } catch (_) {
+            if (statusEl) statusEl.textContent = 'parse error';
+          }
+        };
+      }
+
+      initThree();
+      connect();
+    })();
+  </script>
+</body>
+</html>
